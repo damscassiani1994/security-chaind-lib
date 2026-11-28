@@ -25,13 +25,26 @@ public class SecurityProperties {
     private JwtProperties jwt = new JwtProperties();
     private DatasourceProperties datasource = new DatasourceProperties();
     private UserProperties user = new UserProperties();
+    private LoginAttemptProperties loginAttempt = new LoginAttemptProperties();
 
     @Data
     public static class JwtProperties {
         /** Base64-encoded secret key used to sign and verify JWT tokens. */
         private String secretKey;
-        /** Token validity in milliseconds. Default: 24 hours. */
+        /** Access token validity in milliseconds. Default: 24 hours. */
         private long expiration = 86400000L;
+        /** Refresh token validity in milliseconds. Default: 7 days. */
+        private long refreshExpiration = 604800000L;
+    }
+
+    @Data
+    public static class LoginAttemptProperties {
+        /** Whether failed-login lockout is enforced. Default: true. */
+        private boolean enabled = true;
+        /** Number of failed attempts before a username is locked out. Default: 5. */
+        private int maxAttempts = 5;
+        /** Lockout duration in milliseconds. Default: 15 minutes. */
+        private long lockDuration = 900000L;
     }
 
     @Data

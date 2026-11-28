@@ -3,8 +3,13 @@ package co.com.scl.autoconfigure;
 import co.com.scl.config.SecurityProperties;
 import co.com.scl.model.UserAuthModel;
 import co.com.scl.repository.IUserAuthRepository;
+import co.com.scl.security.InMemoryLoginAttemptService;
+import co.com.scl.security.LoginAttemptListener;
 import co.com.scl.security.PasswordHandler;
 import co.com.scl.security.interfaces.IJWTProvider;
+import co.com.scl.security.interfaces.ILoginAttemptService;
+import co.com.scl.security.interfaces.ITokenRevocationStore;
+import co.com.scl.security.jwt.InMemoryTokenRevocationStore;
 import co.com.scl.security.jwt.JWTAuthorizationFilter;
 import co.com.scl.security.jwt.JWTTokenProvider;
 import co.com.scl.security.jwt.JwtAuthenticationEntryPoint;
@@ -28,6 +33,7 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -42,6 +48,8 @@ class SecurityChainAutoConfigurationTest {
     private IJWTProvider jwtTokenProvider;
     @Mock
     private UserDetailsService userDetailsService;
+    @Mock
+    private ILoginAttemptService loginAttemptService;
     @Mock
     private HttpServletRequest request;
     @Mock
@@ -71,13 +79,20 @@ class SecurityChainAutoConfigurationTest {
     }
 
     @Test
-    void jwtTokenProviderIsWiredWithGivenProperties() {
+    void tokenRevocationStoreBeanIsAnInMemoryStore() {
+        assertThat(autoConfiguration.tokenRevocationStore())
+            .isInstanceOf(InMemoryTokenRevocationStore.class);
+    }
+
+    @Test
+    void jwtTokenProviderIsWiredWithGivenPropertiesAndRevocationStore() {
         SecurityProperties properties = new SecurityProperties();
         properties.getJwt().setSecretKey(
             Base64.getEncoder().encodeToString("01234567890123456789012345678901".getBytes()));
         properties.getJwt().setExpiration(60_000L);
 
-        JWTTokenProvider provider = autoConfiguration.jwtTokenProvider(properties);
+        ITokenRevocationStore revocationStore = autoConfiguration.tokenRevocationStore();
+        JWTTokenProvider provider = autoConfiguration.jwtTokenProvider(properties, revocationStore);
         Authentication authentication = new UsernamePasswordAuthenticationToken("john.doe", null);
         String token = provider.tokenGenerate(authentication);
 
@@ -108,12 +123,25 @@ class SecurityChainAutoConfigurationTest {
     }
 
     @Test
+    void loginAttemptServiceBeanIsAnInMemoryService() {
+        assertThat(autoConfiguration.loginAttemptService(new SecurityProperties()))
+            .isInstanceOf(InMemoryLoginAttemptService.class);
+    }
+
+    @Test
+    void loginAttemptListenerBeanIsWiredWithGivenService() {
+        assertThat(autoConfiguration.loginAttemptListener(loginAttemptService))
+            .isInstanceOf(LoginAttemptListener.class);
+    }
+
+    @Test
     void customUserDetailsServiceBeanIsWiredWithGivenRepository() {
         UserAuthModel user = UserAuthModel.builder()
             .username("john.doe").password("pw").active(true).roles(Set.of("admin")).build();
         when(userAuthRepository.findByUsername("john.doe")).thenReturn(Optional.of(user));
+        lenient().when(loginAttemptService.isBlocked("john.doe")).thenReturn(false);
 
-        UserDetailsService service = autoConfiguration.customUserDetailsService(userAuthRepository);
+        UserDetailsService service = autoConfiguration.customUserDetailsService(userAuthRepository, loginAttemptService);
 
         assertThat(service.loadUserByUsername("john.doe").getUsername()).isEqualTo("john.doe");
     }
@@ -122,7 +150,7 @@ class SecurityChainAutoConfigurationTest {
     void customUserDetailsServiceBeanPropagatesNotFound() {
         when(userAuthRepository.findByUsername("missing")).thenReturn(Optional.empty());
 
-        UserDetailsService service = autoConfiguration.customUserDetailsService(userAuthRepository);
+        UserDetailsService service = autoConfiguration.customUserDetailsService(userAuthRepository, loginAttemptService);
 
         assertThatExceptionOfType(UsernameNotFoundException.class)
             .isThrownBy(() -> service.loadUserByUsername("missing"));

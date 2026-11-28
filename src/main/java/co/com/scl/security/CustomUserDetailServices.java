@@ -2,6 +2,7 @@ package co.com.scl.security;
 
 import co.com.scl.model.UserAuthModel;
 import co.com.scl.repository.IUserAuthRepository;
+import co.com.scl.security.interfaces.ILoginAttemptService;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
@@ -15,9 +16,11 @@ import java.util.Set;
 public class CustomUserDetailServices implements UserDetailsService {
 
     private final IUserAuthRepository userAuthRepository;
+    private final ILoginAttemptService loginAttemptService;
 
-    public CustomUserDetailServices(IUserAuthRepository userAuthRepository) {
+    public CustomUserDetailServices(IUserAuthRepository userAuthRepository, ILoginAttemptService loginAttemptService) {
         this.userAuthRepository = userAuthRepository;
+        this.loginAttemptService = loginAttemptService;
     }
 
     @Override
@@ -29,7 +32,8 @@ public class CustomUserDetailServices implements UserDetailsService {
             user.getUsername(),
             user.getPassword(),
             user.isActive(),
-            true, true, true,
+            true, true,
+            !loginAttemptService.isBlocked(username),
             toAuthorities(user.getRoles())
         );
     }

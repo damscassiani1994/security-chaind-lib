@@ -4,8 +4,13 @@ import co.com.scl.config.SecurityProperties;
 import co.com.scl.repository.IUserAuthRepository;
 import co.com.scl.repository.strategy.*;
 import co.com.scl.security.CustomUserDetailServices;
+import co.com.scl.security.InMemoryLoginAttemptService;
+import co.com.scl.security.LoginAttemptListener;
 import co.com.scl.security.PasswordHandler;
 import co.com.scl.security.interfaces.IJWTProvider;
+import co.com.scl.security.interfaces.ILoginAttemptService;
+import co.com.scl.security.interfaces.ITokenRevocationStore;
+import co.com.scl.security.jwt.InMemoryTokenRevocationStore;
 import co.com.scl.security.jwt.JWTAuthorizationFilter;
 import co.com.scl.security.jwt.JWTTokenProvider;
 import co.com.scl.security.jwt.JwtAuthenticationEntryPoint;
@@ -88,9 +93,15 @@ public class SecurityChainAutoConfiguration {
     // ── JWT ───────────────────────────────────────────────────────────────────
 
     @Bean
+    @ConditionalOnMissingBean(ITokenRevocationStore.class)
+    public ITokenRevocationStore tokenRevocationStore() {
+        return new InMemoryTokenRevocationStore();
+    }
+
+    @Bean
     @ConditionalOnMissingBean
-    public JWTTokenProvider jwtTokenProvider(SecurityProperties properties) {
-        return new JWTTokenProvider(properties);
+    public JWTTokenProvider jwtTokenProvider(SecurityProperties properties, ITokenRevocationStore revocationStore) {
+        return new JWTTokenProvider(properties, revocationStore);
     }
 
     @Bean
@@ -106,12 +117,27 @@ public class SecurityChainAutoConfiguration {
         return new JWTAuthorizationFilter(jwtTokenProvider, userDetailsService);
     }
 
+    // ── Brute-force protection ───────────────────────────────────────────────
+
+    @Bean
+    @ConditionalOnMissingBean(ILoginAttemptService.class)
+    public ILoginAttemptService loginAttemptService(SecurityProperties properties) {
+        return new InMemoryLoginAttemptService(properties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public LoginAttemptListener loginAttemptListener(ILoginAttemptService loginAttemptService) {
+        return new LoginAttemptListener(loginAttemptService);
+    }
+
     // ── UserDetailsService ────────────────────────────────────────────────────
 
     @Bean
     @ConditionalOnMissingBean(UserDetailsService.class)
-    public UserDetailsService customUserDetailsService(IUserAuthRepository userAuthRepository) {
-        return new CustomUserDetailServices(userAuthRepository);
+    public UserDetailsService customUserDetailsService(IUserAuthRepository userAuthRepository,
+                                                         ILoginAttemptService loginAttemptService) {
+        return new CustomUserDetailServices(userAuthRepository, loginAttemptService);
     }
 
     // ── Password Encoding ─────────────────────────────────────────────────────

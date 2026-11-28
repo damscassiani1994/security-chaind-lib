@@ -13,7 +13,10 @@ Spring Boot auto-configuration library that wires Spring Security, stateless JWT
 ## Features
 
 - Plug-and-play Spring Security configuration via autoconfiguration
-- Stateless JWT authentication (JJWT 0.12.x)
+- Stateless JWT authentication (JJWT 0.12.x) with **access + refresh tokens**
+- Token **revocation** (logout) via a pluggable `ITokenRevocationStore`
+- Roles embedded as claims in the JWT, so other services can read them without querying the database
+- **Brute-force lockout**: failed logins are tracked automatically and the account locks after N attempts
 - Public endpoints declared in `application.yml` — no code changes needed
 - **Strategy Pattern** for database selection: one property switches the active implementation
 - Built-in support for **MongoDB, PostgreSQL, MySQL, Oracle and SQL Server**
@@ -27,9 +30,31 @@ Spring Boot auto-configuration library that wires Spring Security, stateless JWT
 
 | Tool | Version |
 |------|---------|
-| Java | 17+ |
+| Java | 21+ (built and tested with Eclipse Temurin 21.0.13.1) |
 | Spring Boot | 3.x |
 | Gradle | 7+ |
+
+---
+
+## Building this project
+
+The build is pinned to **JDK 21.0.13.1** (Eclipse Temurin) via a Gradle toolchain in `build.gradle`:
+
+```groovy
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+```
+
+Gradle resolves this toolchain automatically from any locally installed JDK 21 — including one installed via [SDKMAN!](https://sdkman.io):
+
+```bash
+sdk install java 21.0.13.1+2-tem
+```
+
+A `.sdkmanrc` file is checked in at the project root, so `sdk env` (or `sdk env install`) switches your shell to that JDK automatically when you `cd` into the repository. Note that Gradle itself (the wrapper, currently 8.13) still needs to be *launched* by a JDK it supports (up to 23); the toolchain only controls which JDK compiles and runs the code.
 
 ---
 
@@ -39,7 +64,7 @@ Add the library to your project's `build.gradle`:
 
 ```groovy
 dependencies {
-    implementation 'co.com.scl:security-chaind-lib:1.0.0'
+    implementation 'co.com.scl:security-chaind-lib:1.1.0'
 
     // Add the driver for the database you chose:
     // MongoDB
@@ -65,6 +90,14 @@ dependencies {
 
 ---
 
+## Upgrading from 1.0.0
+
+1.1.0 extends `IJWTProvider` with refresh/revoke/roles methods — if you implemented a custom provider, add the new methods (see [Refresh tokens, logout and roles in the token](#refresh-tokens-logout-and-roles-in-the-token)). Tokens now carry a `type` claim (`access` or `refresh`); tokens minted by a pre-1.1.0 version of this library will fail `validateToken`/`validateRefreshToken` and must be re-issued.
+
+**Minimum JDK raised to 21.** The published jar is now compiled against a Java 21 toolchain (previously 17), so consuming applications need a Java 21+ runtime.
+
+---
+
 ## Configuration
 
 ### `application.yml`
@@ -85,8 +118,18 @@ security:
     jwt:
       # Base64-encoded secret key used to sign and verify tokens
       secret-key: "bXlTdXBlclNlY3JldEtleUZvckpXVFRva2VuMTIzNDU2Nzg="
-      # Token expiration in milliseconds (default: 86400000 = 24 h)
+      # Access token expiration in milliseconds (default: 86400000 = 24 h)
       expiration: 86400000
+      # Refresh token expiration in milliseconds (default: 604800000 = 7 days)
+      refresh-expiration: 604800000
+
+    # Failed-login lockout (brute-force protection)
+    login-attempt:
+      enabled: true
+      # Failed attempts allowed before the account is locked (default: 5)
+      max-attempts: 5
+      # Lockout duration in milliseconds (default: 900000 = 15 min)
+      lock-duration: 900000
 
     datasource:
       # For SQL databases: full JDBC URL
@@ -121,8 +164,17 @@ security.chaind.database-type=postgresql
 
 # JWT
 security.chaind.jwt.secret-key=bXlTdXBlclNlY3JldEtleUZvckpXVFRva2VuMTIzNDU2Nzg=
-# Token expiration in milliseconds (default: 86400000 = 24 h)
+# Access token expiration in milliseconds (default: 86400000 = 24 h)
 security.chaind.jwt.expiration=86400000
+# Refresh token expiration in milliseconds (default: 604800000 = 7 days)
+security.chaind.jwt.refresh-expiration=604800000
+
+# Failed-login lockout (brute-force protection)
+security.chaind.login-attempt.enabled=true
+# Failed attempts allowed before the account is locked (default: 5)
+security.chaind.login-attempt.max-attempts=5
+# Lockout duration in milliseconds (default: 900000 = 15 min)
+security.chaind.login-attempt.lock-duration=900000
 
 # Datasource — SQL databases use a JDBC URL
 security.chaind.datasource.url=jdbc:postgresql://localhost:5432/mydb
@@ -286,6 +338,85 @@ http.authorizeHttpRequests(auth -> auth
 ```
 
 If a user has no roles configured, an empty authority set is used and only authentication (not authorization) is enforced.
+
+---
+
+## Refresh tokens, logout and roles in the token
+
+The library does not expose `/auth/*` endpoints — your application owns login, refresh and logout — but `IJWTProvider` gives you the building blocks:
+
+```java
+public interface IJWTProvider {
+    String tokenGenerate(Authentication authentication);       // access token
+    String refreshTokenGenerate(Authentication authentication); // refresh token
+    String refreshAccessToken(String refreshToken);              // rotate: refresh -> new access token
+    void revokeToken(String token);                              // logout: blacklist a token's id
+    String getUsername(String token);
+    List<String> getRoles(String token);                         // roles embedded at generation time
+    boolean validateToken(String token);
+    boolean validateRefreshToken(String token);
+}
+```
+
+```java
+@RestController
+@RequestMapping("/api/v1/auth")
+public class AuthController {
+
+    private final AuthenticationManager authenticationManager;
+    private final IJWTProvider jwtProvider;
+
+    // ...constructor...
+
+    @PostMapping("/login")
+    public TokenPair login(@RequestBody LoginRequest request) {
+        Authentication authentication = authenticationManager.authenticate(
+            new UsernamePasswordAuthenticationToken(request.username(), request.password()));
+
+        return new TokenPair(
+            jwtProvider.tokenGenerate(authentication),
+            jwtProvider.refreshTokenGenerate(authentication));
+    }
+
+    @PostMapping("/refresh")
+    public TokenPair refresh(@RequestBody RefreshRequest request) {
+        return new TokenPair(jwtProvider.refreshAccessToken(request.refreshToken()), request.refreshToken());
+    }
+
+    @PostMapping("/logout")
+    public void logout(@RequestHeader("Authorization") String bearer) {
+        jwtProvider.revokeToken(bearer.substring(7));
+    }
+}
+```
+
+Each access and refresh token carries a unique `jti` and a `roles` claim with the authenticated user's authorities (e.g. `["ROLE_ADMIN"]`), so other services can trust the roles in the token itself instead of re-querying the database. `JWTAuthorizationFilter` still reloads the user from `UserDetailsService` on every request — this does **not** change authorization behavior, it only makes the roles available to anyone decoding the token (e.g. a downstream microservice).
+
+**Token revocation** is backed by `ITokenRevocationStore`, registered as `InMemoryTokenRevocationStore` by default — revoked ids live only in that instance's memory. For multi-instance deployments, override it with a shared store:
+
+```java
+@Bean
+public ITokenRevocationStore tokenRevocationStore() {
+    return new RedisTokenRevocationStore(redisTemplate);
+}
+```
+
+---
+
+## Brute-force protection
+
+Failed logins are tracked automatically through Spring Boot's authentication events — no extra wiring needed beyond the `AuthenticationManager` this library already configures. Once a username reaches `security.chaind.login-attempt.max-attempts` failed attempts, it is locked out for `security.chaind.login-attempt.lock-duration` milliseconds (`LockedException` on the next login attempt); a successful login resets the counter.
+
+The default `InMemoryLoginAttemptService` is per-instance. For multi-instance deployments, override `ILoginAttemptService` with a shared implementation:
+
+```java
+@Bean
+public ILoginAttemptService loginAttemptService() {
+    return new RedisLoginAttemptService(redisTemplate);
+}
+```
+
+Set `security.chaind.login-attempt.enabled=false` to disable lockout entirely.
 
 ---
 
